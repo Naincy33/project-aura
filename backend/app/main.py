@@ -19,6 +19,7 @@ from app.rag.vector_store import (
 )
 from app.rag.evaluation import aggregate_metrics, evaluate_retrieval
 from app.services.llm import generate_response, stream_response
+from app.services.hallucination import verify_answer
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("aura")
@@ -59,6 +60,12 @@ class RetrievalTestCase(BaseModel):
 class RetrievalEvaluationRequest(BaseModel):
     test_cases: list[RetrievalTestCase] = Field(min_length=1)
     k: int = Field(default=5, ge=1, le=20)
+
+class HallucinationCheckRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=5000)
+    answer: str = Field(min_length=1, max_length=20000)
+    document_id: str = Field(min_length=1)
+    top_k: int = Field(default=8, ge=1, le=20)
 
 
 def get_history(request: ChatRequest):
@@ -176,6 +183,39 @@ async def get_document_chunks(document_id: str):
     except Exception:
         logger.exception("Could not list document chunks")
         raise HTTPException(status_code=500, detail="Could not list document chunks.")
+
+
+@app.post("/rag/verify")
+async def verify_rag_answer(request: HallucinationCheckRequest):
+    """
+    Verify answer claims against chunks retrieved from the selected PDF.
+    Returns claim-level support labels and traceable chunk/page evidence.
+    """
+    try:
+        chunks = await retrieve_chunks(
+            question=request.question,
+            document_id=request.document_id,
+            top_k=request.top_k,
+            use_reranker=True,
+        )
+        result = await verify_answer(
+            answer=request.answer,
+            evidence_chunks=chunks,
+        )
+        return {
+            "document_id": request.document_id,
+            "question": request.question,
+            "retrieved_chunk_count": len(chunks),
+            **result,
+        }
+    except ValueError as error:
+        raise HTTPException(status_code=502, detail=str(error))
+    except Exception:
+        logger.exception("Hallucination verification failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Evidence verification failed. Check backend logs.",
+        )
 
 
 @app.post("/rag/evaluate/compare")
