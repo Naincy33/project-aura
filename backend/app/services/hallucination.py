@@ -77,14 +77,56 @@ async def verify_answer(answer: str, evidence_chunks: list[dict]):
     except json.JSONDecodeError as exc:
         raise ValueError("Verification model returned invalid JSON.") from exc
 
-    valid_ids = {item["chunk_id"] for item in evidence}
+    # Validate every model-generated citation deterministically against the
+    # exact retrieved chunk. Never trust model-generated source/page metadata.
+    chunks_by_id = {item["chunk_id"]: item for item in evidence}
+    invalid_citation_count = 0
     for claim in result.get("claims", []):
-        claim["evidence"] = [
-            citation for citation in claim.get("evidence", [])
-            if citation.get("chunk_id") in valid_ids
-        ]
+        validated = []
+        for citation in claim.get("evidence", []):
+            chunk = chunks_by_id.get(citation.get("chunk_id"))
+            excerpt = citation.get("excerpt", "")
+            if not chunk or not isinstance(excerpt, str) or not excerpt.strip():
+                invalid_citation_count += 1
+                continue
+            if excerpt not in chunk["text"]:
+                invalid_citation_count += 1
+                continue
+            validated.append({
+                "chunk_id": chunk["chunk_id"],
+                "source": chunk["source"],
+                "page": chunk["page"],
+                "excerpt": excerpt,
+            })
+
         if claim.get("status") == "unsupported":
             claim["evidence"] = []
+        else:
+            claim["evidence"] = validated
+            # A support label without a verifiable quotation is not accepted.
+            if not validated:
+                claim["status"] = "unsupported"
+                claim["confidence"] = min(int(claim.get("confidence", 0) or 0), 49)
+                claim["explanation"] = (
+                    "The model did not provide an exact quotation that could be "
+                    "validated against the retrieved PDF chunks."
+                )
+
+    result["unsupported_claim_count"] = sum(
+        1 for claim in result.get("claims", [])
+        if claim.get("status") == "unsupported"
+    )
+    result["inferred_claim_count"] = sum(
+        1 for claim in result.get("claims", [])
+        if claim.get("status") == "inferred"
+    )
+    result["citation_validation"] = {
+        "method": "exact substring match against retrieved chunk text",
+        "invalid_citation_count": invalid_citation_count,
+        "validated_citation_count": sum(
+            len(claim.get("evidence", [])) for claim in result.get("claims", [])
+        ),
+    }
 
     return {
         "verification_model": GEMINI_MODEL,
