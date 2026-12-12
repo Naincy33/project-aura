@@ -198,7 +198,7 @@ async def evaluate_rag(request: RetrievalEvaluationRequest):
             })
 
         return {
-            "retriever": "Gemini embeddings + BM25 + Reciprocal Rank Fusion",
+            "retriever": "Gemini embeddings + BM25 + RRF + local Cross-Encoder reranking",
             "k": request.k,
             "test_case_count": len(rows),
             "macro_average": aggregate_metrics([row["metrics"] for row in rows]),
