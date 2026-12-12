@@ -118,8 +118,9 @@ function App() {
       return;
     }
 
-    if (file.size > 10 * 1024 * 1024) {
-      setUploadStatus("PDF must be 10 MB or smaller.");
+    const MAX_PDF_SIZE = 50 * 1024 * 1024;
+    if (file.size > MAX_PDF_SIZE) {
+      setUploadStatus("PDF must be 50 MB or smaller. For larger files, split the PDF into smaller parts.");
       event.target.value = "";
       return;
     }
