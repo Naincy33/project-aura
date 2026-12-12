@@ -227,16 +227,11 @@ async def retrieve_context(
             f"[Source: {metadata.get('source', 'Unknown PDF')}; "
             f"PDF page: {metadata.get('page', 'unknown')}; "
             f"chunk ID: {item['id']}; "
-            f"hybrid RRF score: {item['rrf_score']:.5f}]
-{item['text']}"
+            f"hybrid RRF score: {item['rrf_score']:.5f}]\n"
+            f"{item['text']}"
         )
 
-    return "
-
----
-
-".join(context_parts)
-
+    return "\n\n---\n\n".join(context_parts)
 
 def list_document_chunks(document_id: str):
     stored = collection.get(
