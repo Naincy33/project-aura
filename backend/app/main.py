@@ -23,6 +23,8 @@ from app.services.llm import generate_response, stream_response
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("aura")
 
+MAX_PDF_SIZE_BYTES = 50 * 1024 * 1024
+
 app = FastAPI(
     title="AURA AI Assistant",
     description="Gemini-powered assistant with hybrid PDF RAG",
@@ -119,11 +121,16 @@ async def upload_document(file: UploadFile = File(...)):
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
-    content = await file.read()
+    # Read at most 1 byte beyond the configured limit so oversized uploads
+    # are rejected without loading the entire file into memory.
+    content = await file.read(MAX_PDF_SIZE_BYTES + 1)
     if not content:
         raise HTTPException(status_code=400, detail="The uploaded PDF is empty.")
-    if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="PDF must be 10 MB or smaller.")
+    if len(content) > MAX_PDF_SIZE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="PDF must be 50 MB or smaller. Split larger PDFs into smaller parts.",
+        )
 
     try:
         reader = PdfReader(BytesIO(content), strict=False)
