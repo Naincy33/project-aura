@@ -14,6 +14,10 @@ import {
   BarChart3,
   Activity,
   RefreshCw,
+  ShieldCheck,
+  AlertTriangle,
+  CheckCircle2,
+  FileText,
 } from "lucide-react";
 
 import "./App.css";
@@ -43,6 +47,14 @@ function App() {
   const [selectedDocument, setSelectedDocument] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [verificationOpen, setVerificationOpen] = useState(false);
+  const [verifyDocumentId, setVerifyDocumentId] = useState("");
+  const [verifyQuestion, setVerifyQuestion] = useState("What architecture does the paper use?");
+  const [verifyAnswer, setVerifyAnswer] = useState("");
+  const [verifyTopK, setVerifyTopK] = useState(8);
+  const [verificationResult, setVerificationResult] = useState(null);
+  const [verificationLoading, setVerificationLoading] = useState(false);
+  const [verificationError, setVerificationError] = useState("");
   const [evaluationInput, setEvaluationInput] = useState(JSON.stringify({
     k: 5,
     test_cases: [
@@ -80,6 +92,7 @@ function App() {
     if (loading || uploading) return;
 
     setDashboardOpen(false);
+    setVerificationOpen(false);
     setActiveChatId(null);
     setSelectedDocument(null);
     setInput("");
@@ -90,6 +103,7 @@ function App() {
     if (loading || uploading) return;
 
     setDashboardOpen(false);
+    setVerificationOpen(false);
     const chat = chats.find(item => item.id === id);
     setActiveChatId(id);
     setSelectedDocument(chat?.document || null);
@@ -329,6 +343,31 @@ function App() {
     }
   }
 
+  async function runHallucinationCheck() {
+    setVerificationLoading(true);
+    setVerificationError("");
+    setVerificationResult(null);
+    try {
+      const response = await fetch(`${API}/rag/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          document_id: verifyDocumentId.trim(),
+          question: verifyQuestion.trim(),
+          answer: verifyAnswer.trim(),
+          top_k: Number(verifyTopK),
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Verification failed.");
+      setVerificationResult(data);
+    } catch (error) {
+      setVerificationError(error.message);
+    } finally {
+      setVerificationLoading(false);
+    }
+  }
+
   const sortedChats = [...chats].sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
   );
@@ -358,6 +397,21 @@ function App() {
           >
             <BarChart3 size={17} />
             RAG Analytics
+          </button>
+
+          <button
+            className={`analytics-nav ${verificationOpen ? "active" : ""}`}
+            onClick={() => {
+              setDashboardOpen(false);
+              setVerificationOpen(true);
+              setVerifyDocumentId(selectedDocument?.id || activeChat?.document?.id || verifyDocumentId);
+              setVerificationResult(null);
+              setVerificationError("");
+              setUploadStatus("");
+            }}
+          >
+            <ShieldCheck size={17} />
+            Hallucination Check
           </button>
 
           <div className="sidebar-label">YOUR CHAT HISTORY</div>
@@ -400,7 +454,7 @@ function App() {
           <button className="icon-btn" onClick={() => setSidebarOpen(value => !value)}>
             <Menu size={21} />
           </button>
-          <h3>{dashboardOpen ? "RAG Evaluation Dashboard" : (activeChat?.title || "AURA Assistant")}</h3>
+          <h3>{dashboardOpen ? "RAG Evaluation Dashboard" : verificationOpen ? "Hallucination Detection" : (activeChat?.title || "AURA Assistant")}</h3>
           <button className="icon-btn" onClick={newChat} disabled={loading || uploading} title="New Chat">
             <Plus size={20} />
           </button>
@@ -478,6 +532,85 @@ function App() {
               </div>
             )}
           </section>
+        ) : verificationOpen ? (
+          <section className="rag-dashboard verification-dashboard">
+            <div className="dashboard-heading">
+              <div>
+                <span className="dashboard-eyebrow">AURA LABS / ANSWER RELIABILITY</span>
+                <h1>Hallucination Detection</h1>
+                <p>Break an answer into factual claims and verify each claim against retrieved PDF evidence.</p>
+              </div>
+              <div className="dashboard-icon"><ShieldCheck size={24} /></div>
+            </div>
+            <div className="dashboard-info">
+              <strong>Evidence-first verification:</strong> citations are checked against the exact retrieved chunk text.
+              Claims without a valid quotation are downgraded to unsupported.
+            </div>
+            <div className="evaluation-panel">
+              <div className="panel-title">
+                <div><h2>Verification input</h2><p>Use the document ID returned when you uploaded the PDF.</p></div>
+                <span className="method-pill">CLAIM-LEVEL CHECK</span>
+              </div>
+              <label className="verify-label">Document ID</label>
+              <input className="verify-input" value={verifyDocumentId} onChange={event => setVerifyDocumentId(event.target.value)} placeholder="Paste document UUID" />
+              <label className="verify-label">Question</label>
+              <input className="verify-input" value={verifyQuestion} onChange={event => setVerifyQuestion(event.target.value)} placeholder="What do you want to verify?" />
+              <label className="verify-label">Answer to verify</label>
+              <textarea className="evaluation-json verify-answer" value={verifyAnswer} onChange={event => setVerifyAnswer(event.target.value)} placeholder="Paste AURA's generated answer here..." />
+              <div className="verify-options">
+                <label>Retrieved chunks</label>
+                <select value={verifyTopK} onChange={event => setVerifyTopK(Number(event.target.value))}>
+                  {[4, 6, 8, 10, 12, 16, 20].map(value => <option key={value} value={value}>{value}</option>)}
+                </select>
+              </div>
+              {verificationError && <div className="evaluation-error">{verificationError}</div>}
+              <div className="evaluation-actions">
+                <span>Hybrid retrieval + Cross-Encoder + Gemini verification</span>
+                <button onClick={runHallucinationCheck} disabled={verificationLoading || !verifyDocumentId.trim() || !verifyQuestion.trim() || !verifyAnswer.trim()}>
+                  {verificationLoading ? <><RefreshCw size={16} className="spin" /> Verifying...</> : <><ShieldCheck size={16} /> Verify answer</>}
+                </button>
+              </div>
+            </div>
+            {verificationResult && (
+              <div className="evaluation-results">
+                <div className="results-heading">
+                  <div><h2>Verification report</h2><p>{verificationResult.retrieved_chunk_count} evidence chunks · {verificationResult.verification_model}</p></div>
+                  <span className="success-pill">Analysis complete</span>
+                </div>
+                <div className="verification-metrics">
+                  <div className="metric-card"><span>Supported</span><strong>{verificationResult.claims.filter(claim => claim.status === "directly_supported").length}</strong><small>Direct PDF evidence</small></div>
+                  <div className="metric-card"><span>Inferred</span><strong>{verificationResult.inferred_claim_count}</strong><small>Reasonable but indirect</small></div>
+                  <div className="metric-card"><span>Unsupported</span><strong>{verificationResult.unsupported_claim_count}</strong><small>No validated support</small></div>
+                </div>
+                <div className="claim-list">
+                  {(verificationResult.claims || []).map((claim, index) => (
+                    <article className="claim-card" key={index}>
+                      <div className="claim-heading">
+                        <strong>Claim {index + 1}</strong>
+                        <span className={`claim-status ${claim.status}`}>{claim.status.replaceAll("_", " ")}</span>
+                      </div>
+                      <p className="claim-text">{claim.claim}</p>
+                      <p className="claim-explanation">{claim.explanation}</p>
+                      <div className="claim-confidence">Evidence confidence estimate: {claim.confidence}%</div>
+                      {(claim.evidence || []).map((citation, citationIndex) => (
+                        <div className="verified-citation" key={citationIndex}>
+                          <div><FileText size={14} /> <strong>{citation.source}</strong><span>Page {citation.page}</span></div>
+                          <blockquote>{citation.excerpt}</blockquote>
+                          <code>{citation.chunk_id}</code>
+                        </div>
+                      ))}
+                      {claim.status === "unsupported" && <div className="unsupported-note"><AlertTriangle size={14} /> No validated evidence citation for this claim.</div>}
+                    </article>
+                  ))}
+                </div>
+                <div className="dashboard-info verification-summary"><strong>Overall assessment:</strong> {verificationResult.overall_assessment}</div>
+                {verificationResult.citation_validation && (
+                  <p className="evaluation-note">Citation validation: {verificationResult.citation_validation.validated_citation_count} exact matches · {verificationResult.citation_validation.invalid_citation_count} invalid citations rejected.</p>
+                )}
+                <p className="evaluation-note">{verificationResult.disclaimer}</p>
+              </div>
+            )}
+          </section>
         ) : (
         <section className="chat-area">
           {messages.length === 0 ? (
@@ -524,7 +657,7 @@ function App() {
         </section>
         )}
 
-        <footer className="input-area" style={{ display: dashboardOpen ? "none" : undefined }}>
+        <footer className="input-area" style={{ display: dashboardOpen || verificationOpen ? "none" : undefined }}>
           {selectedDocument && (
             <div className="uploaded-file">
               <Paperclip size={16} />
