@@ -1,8 +1,6 @@
-
-import { useState, useRef, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-
 import {
   Bot,
   Send,
@@ -18,7 +16,7 @@ import {
 import "./App.css";
 
 const STORAGE_KEY = "aura_chat_history";
-const API = "http://127.0.0.1:8000";
+const API = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
 
 function createId() {
   return crypto.randomUUID();
@@ -27,7 +25,8 @@ function createId() {
 function App() {
   const [chats, setChats] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      return Array.isArray(saved) ? saved : [];
     } catch {
       return [];
     }
@@ -38,79 +37,66 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState("");
+  const [selectedDocument, setSelectedDocument] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
 
-  const activeChat = chats.find(
-    (chat) => chat.id === activeChatId
-  );
-
+  const activeChat = chats.find(chat => chat.id === activeChatId);
   const messages = activeChat?.messages || [];
 
-  // Save chat history
   useEffect(() => {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(chats)
-    );
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(chats));
   }, [chats]);
 
-  // Auto scroll
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({
-      behavior: "smooth",
-    });
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // New chat
-  const newChat = () => {
-    if (loading) return;
+  function newChat() {
+    if (loading || uploading) return;
 
     setActiveChatId(null);
+    setSelectedDocument(null);
     setInput("");
     setUploadStatus("");
-  };
+  }
 
-  // Open previous chat
-  const selectChat = (id) => {
-    if (loading) return;
+  function selectChat(id) {
+    if (loading || uploading) return;
 
+    const chat = chats.find(item => item.id === id);
     setActiveChatId(id);
+    setSelectedDocument(chat?.document || null);
     setUploadStatus("");
-  };
+  }
 
-  // Delete chat
-  const deleteChat = (id, e) => {
-    e.stopPropagation();
+  function deleteChat(id, event) {
+    event.stopPropagation();
+    if (loading || uploading) return;
 
-    if (loading) return;
-
-    setChats((prev) =>
-      prev.filter((chat) => chat.id !== id)
-    );
+    setChats(previous => previous.filter(chat => chat.id !== id));
 
     if (activeChatId === id) {
       setActiveChatId(null);
+      setSelectedDocument(null);
     }
-  };
+  }
 
-  // PDF Upload
-  const uploadPdf = async (e) => {
-    const file = e.target.files?.[0];
-
+  async function uploadPdf(event) {
+    const file = event.target.files?.[0];
     if (!file) return;
 
     if (!file.name.toLowerCase().endsWith(".pdf")) {
       setUploadStatus("Please select a PDF file.");
-      e.target.value = "";
+      event.target.value = "";
       return;
     }
 
     if (file.size > 10 * 1024 * 1024) {
-      setUploadStatus("PDF must be smaller than 10 MB.");
-      e.target.value = "";
+      setUploadStatus("PDF must be 10 MB or smaller.");
+      event.target.value = "";
       return;
     }
 
@@ -118,410 +104,318 @@ function App() {
     formData.append("file", file);
 
     setUploading(true);
-    setUploadStatus("Processing PDF...");
+    setUploadStatus(`Uploading ${file.name}...`);
 
     try {
-      const response = await fetch(
-        `${API}/documents/upload`,
-        {
-          method: "POST",
-          body: formData,
-        }
-      );
+      const response = await fetch(`${API}/documents/upload`, {
+        method: "POST",
+        body: formData,
+      });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          data.detail || "PDF upload failed"
-        );
+        throw new Error(data.detail || "PDF upload failed.");
       }
 
-      setUploadStatus(
-        `${data.filename} uploaded successfully! ${data.chunks} chunks indexed.`
-      );
+      const document = {
+        id: data.document_id,
+        filename: data.filename,
+        pages: data.pages,
+      };
+
+      // Switching to a different PDF starts a fresh conversation.
+      // This prevents answers from the previous PDF remaining in the
+      // conversational context when the selected document changes.
+      if (activeChat && activeChat.messages.length > 0) {
+        setActiveChatId(null);
+        setSelectedDocument(document);
+        setUploadStatus(
+          `${data.filename} indexed (${data.chunks} chunks). A fresh chat is ready for this PDF.`
+        );
+      } else {
+        setSelectedDocument(document);
+        setUploadStatus(
+          `${data.filename} indexed successfully (${data.pages} pages, ${data.chunks} chunks).`
+        );
+      }
     } catch (error) {
       setUploadStatus(error.message);
     } finally {
       setUploading(false);
-      e.target.value = "";
+      event.target.value = "";
     }
-  };
+  }
 
-  // Send message
-  const sendMessage = async (e) => {
-    e.preventDefault();
+  function removeSelectedDocument() {
+    if (loading || uploading) return;
+
+    // Start a clean general conversation so previous PDF-derived answers
+    // cannot be mistaken for answers from an unselected document.
+    if (activeChat && activeChat.messages.length > 0) {
+      setActiveChatId(null);
+    }
+
+    setSelectedDocument(null);
+    setUploadStatus("PDF context removed. AURA will answer general questions.");
+  }
+
+  async function sendMessage(event) {
+    event.preventDefault();
 
     const userMessage = input.trim();
-
-    if (!userMessage || loading) return;
+    if (!userMessage || loading || uploading) return;
 
     const chatId = activeChatId || createId();
-
-    const existingChat = chats.find(
-      (chat) => chat.id === chatId
-    );
+    const existingChat = chats.find(chat => chat.id === chatId);
+    const documentForChat = selectedDocument || existingChat?.document || null;
 
     const history = [
       ...(existingChat?.messages || []),
-      {
-        role: "user",
-        content: userMessage,
-      },
+      { role: "user", content: userMessage },
     ];
 
-    const title =
-      existingChat?.title ||
-      userMessage.slice(0, 35) +
-        (userMessage.length > 35 ? "..." : "");
+    const title = existingChat?.title ||
+      (userMessage.length > 35
+        ? userMessage.slice(0, 35) + "..."
+        : userMessage);
 
     setActiveChatId(chatId);
     setInput("");
     setLoading(true);
 
-    // Create chat immediately
-    setChats((prev) => {
-      const exists = prev.some(
-        (chat) => chat.id === chatId
-      );
-
+    setChats(previous => {
       const updatedChat = {
         id: chatId,
         title,
+        document: documentForChat,
         messages: [
           ...history,
-          {
-            role: "assistant",
-            content: "",
-          },
+          { role: "assistant", content: "" },
         ],
         updatedAt: Date.now(),
       };
 
-      if (exists) {
-        return prev.map((chat) =>
-          chat.id === chatId ? updatedChat : chat
-        );
-      }
+      const exists = previous.some(chat => chat.id === chatId);
 
-      return [updatedChat, ...prev];
+      return exists
+        ? previous.map(chat => chat.id === chatId ? updatedChat : chat)
+        : [updatedChat, ...previous];
     });
 
     try {
-      const response = await fetch(
-        `${API}/chat/stream`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            messages: history,
-          }),
-        }
-      );
+      const response = await fetch(`${API}/chat/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: history,
+          document_id: documentForChat?.id || null,
+        }),
+      });
 
       if (!response.ok) {
-        let errorMessage = "Request failed";
-
+        let detail = "AI request failed.";
         try {
           const data = await response.json();
-          errorMessage = data.detail || errorMessage;
-        } catch {}
-
-        throw new Error(errorMessage);
+          detail = data.detail || detail;
+        } catch {
+          // Keep the generic message if the server did not return JSON.
+        }
+        throw new Error(detail);
       }
 
       if (!response.body) {
-        throw new Error("Streaming unavailable");
+        throw new Error("Streaming is not supported by this response.");
       }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-
       let fullResponse = "";
 
-      const updateResponse = (content) => {
-        setChats((prev) =>
-          prev.map((chat) =>
-            chat.id === chatId
-              ? {
-                  ...chat,
-                  messages: [
-                    ...history,
-                    {
-                      role: "assistant",
-                      content,
-                    },
-                  ],
-                  updatedAt: Date.now(),
-                }
-              : chat
-          )
-        );
-      };
+      function updateAssistant(content) {
+        setChats(previous => previous.map(chat =>
+          chat.id === chatId
+            ? {
+                ...chat,
+                document: documentForChat,
+                messages: [
+                  ...history,
+                  { role: "assistant", content },
+                ],
+                updatedAt: Date.now(),
+              }
+            : chat
+        ));
+      }
 
       while (true) {
         const { value, done } = await reader.read();
-
         if (done) break;
 
-        fullResponse += decoder.decode(value, {
-          stream: true,
-        });
-
-        updateResponse(fullResponse);
+        fullResponse += decoder.decode(value, { stream: true });
+        updateAssistant(fullResponse);
       }
 
       fullResponse += decoder.decode();
 
       if (!fullResponse.trim()) {
-        throw new Error("Empty response from AURA");
+        throw new Error("AURA returned an empty response.");
       }
 
-      updateResponse(fullResponse);
-
+      updateAssistant(fullResponse);
     } catch (error) {
-      setChats((prev) =>
-        prev.map((chat) =>
-          chat.id === chatId
-            ? {
-                ...chat,
-                messages: [
-                  ...history,
-                  {
-                    role: "assistant",
-                    content: `Error: ${error.message}`,
-                  },
-                ],
-              }
-            : chat
-        )
-      );
+      setChats(previous => previous.map(chat =>
+        chat.id === chatId
+          ? {
+              ...chat,
+              document: documentForChat,
+              messages: [
+                ...history,
+                { role: "assistant", content: `Error: ${error.message}` },
+              ],
+            }
+          : chat
+      ));
     } finally {
       setLoading(false);
     }
-  };
+  }
 
-  // Sort chats by latest activity
   const sortedChats = [...chats].sort(
-    (a, b) =>
-      (b.updatedAt || 0) - (a.updatedAt || 0)
+    (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
   );
 
   return (
     <div className="app">
-
-      {/* SIDEBAR */}
       {sidebarOpen && (
         <aside className="sidebar">
-
           <div className="brand">
-            <div className="brand-icon">
-              <Bot size={25} />
-            </div>
+            <div className="brand-icon"><Bot size={25} /></div>
             <h2>AURA</h2>
           </div>
 
-          <button
-            className="new-chat"
-            onClick={newChat}
-            disabled={loading}
-          >
+          <button className="new-chat" onClick={newChat} disabled={loading || uploading}>
             <Plus size={19} />
             New Chat
           </button>
 
-          <div className="sidebar-label">
-            YOUR CHAT HISTORY
-          </div>
+          <div className="sidebar-label">YOUR CHAT HISTORY</div>
 
           <div className="history-list">
-
             {sortedChats.length === 0 ? (
-              <p className="empty-history">
-                Your conversations will appear here.
-              </p>
+              <p className="empty-history">Your conversations will appear here.</p>
             ) : (
-              sortedChats.map((chat) => (
+              sortedChats.map(chat => (
                 <div
                   key={chat.id}
-                  className={`history-item ${
-                    activeChatId === chat.id
-                      ? "active"
-                      : ""
-                  }`}
+                  className={`history-item ${activeChatId === chat.id ? "active" : ""}`}
                   onClick={() => selectChat(chat.id)}
                   title={chat.title}
                 >
                   <MessageSquare size={16} />
-
-                  <span className="history-title">
-                    {chat.title}
-                  </span>
-
+                  <span className="history-title">{chat.title}</span>
                   <button
                     className="delete-chat"
-                    onClick={(e) =>
-                      deleteChat(chat.id, e)
-                    }
+                    onClick={event => deleteChat(chat.id, event)}
                     title="Delete chat"
+                    aria-label={`Delete ${chat.title}`}
                   >
                     <X size={15} />
                   </button>
                 </div>
               ))
             )}
-
           </div>
 
           <div className="sidebar-bottom">
             <Sparkles size={17} />
             <span>Powered by Gemini AI</span>
           </div>
-
         </aside>
       )}
 
-      {/* MAIN */}
       <main className="main">
-
-        {/* HEADER */}
         <header className="topbar">
-
-          <button
-            className="icon-btn"
-            onClick={() =>
-              setSidebarOpen(!sidebarOpen)
-            }
-          >
+          <button className="icon-btn" onClick={() => setSidebarOpen(value => !value)}>
             <Menu size={21} />
           </button>
-
-          <h3>
-            {activeChat?.title || "AURA Assistant"}
-          </h3>
-
-          <button
-            className="icon-btn"
-            onClick={newChat}
-            disabled={loading}
-            title="New Chat"
-          >
+          <h3>{activeChat?.title || "AURA Assistant"}</h3>
+          <button className="icon-btn" onClick={newChat} disabled={loading || uploading} title="New Chat">
             <Plus size={20} />
           </button>
-
         </header>
 
-        {/* CHAT AREA */}
         <section className="chat-area">
-
           {messages.length === 0 ? (
-
             <div className="welcome">
-
-              <div className="welcome-icon">
-                <Sparkles size={32} />
-              </div>
-
+              <div className="welcome-icon"><Sparkles size={32} /></div>
               <h1>Meet AURA.</h1>
-
-              <p>
-                Your intelligent AI companion.
-                Ask anything, explore everything.
-              </p>
-
+              <p>Your intelligent AI companion. Ask anything, explore everything.</p>
               <div className="suggestions">
                 {[
                   "Explain Machine Learning",
                   "Write Python code",
                   "Explain System Design",
                   "Help me learn AI Agents",
-                ].map((item, i) => (
-                  <button
-                    key={i}
-                    onClick={() => setInput(item)}
-                  >
-                    {item}
-                  </button>
+                ].map((item, index) => (
+                  <button key={index} onClick={() => setInput(item)}>{item}</button>
                 ))}
               </div>
-
             </div>
-
           ) : (
-
             <div className="messages">
-
-              {messages.map((msg, index) => (
-
+              {messages.map((message, index) => (
                 <div
                   key={`${activeChatId}-${index}`}
-                  className={`message-row ${msg.role}`}
+                  className={`message-row ${message.role}`}
                 >
-
                   <div className="avatar">
-                    {msg.role === "assistant" ? (
-                      <Bot size={20} />
-                    ) : (
-                      <User size={19} />
-                    )}
+                    {message.role === "assistant" ? <Bot size={20} /> : <User size={19} />}
                   </div>
 
                   <div className="message-content markdown">
-
-                    {msg.role === "assistant" &&
-                    !msg.content ? (
-
-                      <span className="typing">
-                        AURA is thinking...
-                      </span>
-
+                    {message.role === "assistant" && !message.content ? (
+                      <span className="typing">AURA is thinking...</span>
                     ) : (
-
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                      >
-                        {msg.content}
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        {message.content}
                       </ReactMarkdown>
-
                     )}
-
                   </div>
-
                 </div>
-
               ))}
-
               <div ref={bottomRef} />
-
             </div>
-
           )}
-
         </section>
 
-        {/* INPUT AREA */}
         <footer className="input-area">
-
-          {uploadStatus && (
-            <p className="upload-status">
-              {uploadStatus}
-            </p>
+          {selectedDocument && (
+            <div className="uploaded-file">
+              <Paperclip size={16} />
+              <span>
+                {selectedDocument.filename}
+                {selectedDocument.pages ? ` • ${selectedDocument.pages} pages` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={removeSelectedDocument}
+                disabled={loading || uploading}
+                title="Remove selected PDF"
+                aria-label="Remove selected PDF"
+              >
+                <X size={16} />
+              </button>
+            </div>
           )}
 
-          <form
-            onSubmit={sendMessage}
-            className="input-box"
-          >
+          {uploadStatus && <p className="upload-status">{uploadStatus}</p>}
 
-            {/* PDF ATTACHMENT */}
+          <form onSubmit={sendMessage} className="input-box">
             <button
               type="button"
               className="attach-btn"
-              onClick={() =>
-                fileInputRef.current?.click()
-              }
+              onClick={() => fileInputRef.current?.click()}
               disabled={uploading || loading}
               title="Upload PDF"
             >
@@ -536,37 +430,21 @@ function App() {
               hidden
             />
 
-            {/* MESSAGE INPUT */}
             <input
               value={input}
-              onChange={(e) =>
-                setInput(e.target.value)
-              }
+              onChange={event => setInput(event.target.value)}
               placeholder="Message AURA..."
-              disabled={loading}
+              disabled={loading || uploading}
             />
 
-            {/* SEND */}
-            <button
-              type="submit"
-              disabled={!input.trim() || loading}
-            >
+            <button type="submit" disabled={!input.trim() || loading || uploading}>
               <Send size={20} />
             </button>
-
           </form>
 
-          <p>
-            AURA can make mistakes.
-            Verify important information.
-          </p>
-
+          <p>AURA can make mistakes. Verify important information.</p>
         </footer>
-
       </main>
-
     </div>
   );
 }
-
-export default App;
