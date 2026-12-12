@@ -1,4 +1,6 @@
 import json
+import re
+import unicodedata
 from google import genai
 from google.genai import types
 
@@ -35,11 +37,51 @@ Rules:
 - Inferred means the passage supports a reasonable conclusion but does not state it directly.
 - Unsupported means no supplied passage substantiates it.
 - Never invent chunk IDs, filenames, page numbers, or quotations.
-- Evidence excerpts must be exact substrings copied from a supplied passage and short.
+- Copy a continuous verbatim quotation from one supplied chunk, ideally 8-30 words.
+- Do not paraphrase, add ellipses, change hyphenation, or combine separate parts of a passage.
+- Keep the excerpt's spelling and punctuation exactly as shown in the supplied chunk.
 - For inferred or unsupported claims, use an empty evidence array unless a real passage provides partial support.
 - Confidence is an evidence-strength estimate, not a probability of truth. Use conservative values: directly supported 85-100, inferred 50-84, unsupported 0-49.
 - If evidence is insufficient, say so. Do not use outside knowledge.
 """
+
+
+def _normalize_with_offsets(value: str):
+    """Normalize typography/whitespace while retaining offsets into original text."""
+    normalized = []
+    offsets = []
+    for index, char in enumerate(value):
+        expanded = unicodedata.normalize("NFKC", char).casefold()
+        for part in expanded:
+            if part.isspace():
+                if normalized and normalized[-1] != " ":
+                    normalized.append(" ")
+                    offsets.append((index, index + 1))
+                elif normalized:
+                    start, _ = offsets[-1]
+                    offsets[-1] = (start, index + 1)
+            else:
+                # Treat common Unicode dash variants as the ordinary hyphen.
+                normalized.append("-" if part in "‐‑‒–—−" else part)
+                offsets.append((index, index + 1))
+    while normalized and normalized[-1] == " ":
+        normalized.pop()
+        offsets.pop()
+    return "".join(normalized), offsets
+
+
+def _validated_excerpt(excerpt: str, original: str):
+    """Return the canonical source substring when a normalized exact match exists."""
+    normalized_source, offsets = _normalize_with_offsets(original)
+    normalized_quote, _ = _normalize_with_offsets(excerpt.strip())
+    if not normalized_quote:
+        return None
+    position = normalized_source.find(normalized_quote)
+    if position < 0:
+        return None
+    start = offsets[position][0]
+    end = offsets[position + len(normalized_quote) - 1][1]
+    return original[start:end]
 
 
 async def verify_answer(answer: str, evidence_chunks: list[dict]):
@@ -89,14 +131,15 @@ async def verify_answer(answer: str, evidence_chunks: list[dict]):
             if not chunk or not isinstance(excerpt, str) or not excerpt.strip():
                 invalid_citation_count += 1
                 continue
-            if excerpt not in chunk["text"]:
+            canonical_excerpt = _validated_excerpt(excerpt, chunk["text"])
+            if canonical_excerpt is None:
                 invalid_citation_count += 1
                 continue
             validated.append({
                 "chunk_id": chunk["chunk_id"],
                 "source": chunk["source"],
                 "page": chunk["page"],
-                "excerpt": excerpt,
+                "excerpt": canonical_excerpt,
             })
 
         if claim.get("status") == "unsupported":
@@ -120,8 +163,23 @@ async def verify_answer(answer: str, evidence_chunks: list[dict]):
         1 for claim in result.get("claims", [])
         if claim.get("status") == "inferred"
     )
+    statuses = [claim.get("status") for claim in result.get("claims", [])]
+    if result["unsupported_claim_count"]:
+        result["overall_assessment"] = (
+            f"{result['unsupported_claim_count']} claim(s) lack validated direct evidence. "
+            "Review unsupported claims and their retrieved PDF passages."
+        )
+    elif result["inferred_claim_count"]:
+        result["overall_assessment"] = (
+            "Claims have evidence, but some are inferred rather than explicitly stated."
+        )
+    else:
+        result["overall_assessment"] = (
+            "All extracted claims have citations that match the retrieved PDF text."
+        )
+
     result["citation_validation"] = {
-        "method": "exact substring match against retrieved chunk text",
+        "method": "normalized exact substring match (Unicode and whitespace) against retrieved chunk text",
         "invalid_citation_count": invalid_citation_count,
         "validated_citation_count": sum(
             len(claim.get("evidence", [])) for claim in result.get("claims", [])
