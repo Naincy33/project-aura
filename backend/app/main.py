@@ -1,4 +1,5 @@
 import logging
+import time
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -168,6 +169,108 @@ async def get_document_chunks(document_id: str):
     except Exception:
         logger.exception("Could not list document chunks")
         raise HTTPException(status_code=500, detail="Could not list document chunks.")
+
+
+@app.post("/rag/evaluate/compare")
+async def compare_rag_retrievers(request: RetrievalEvaluationRequest):
+    """
+    Compare the same labelled test cases using:
+    - baseline hybrid retrieval (Gemini vector + BM25 + RRF)
+    - hybrid retrieval followed by local Cross-Encoder reranking
+
+    Latency includes retrieval and reranking, but excludes LLM generation.
+    """
+    baseline_rows = []
+    reranked_rows = []
+    baseline_times = []
+    reranked_times = []
+
+    try:
+        for case in request.test_cases:
+            started = time.perf_counter()
+            baseline = await retrieve_chunks(
+                question=case.question,
+                document_id=case.document_id,
+                top_k=request.k,
+                use_reranker=False,
+            )
+            baseline_times.append((time.perf_counter() - started) * 1000)
+
+            started = time.perf_counter()
+            reranked = await retrieve_chunks(
+                question=case.question,
+                document_id=case.document_id,
+                top_k=request.k,
+                use_reranker=True,
+            )
+            reranked_times.append((time.perf_counter() - started) * 1000)
+
+            baseline_ids = [item["id"] for item in baseline]
+            reranked_ids = [item["id"] for item in reranked]
+
+            baseline_metrics = evaluate_retrieval(
+                retrieved_ids=baseline_ids,
+                relevant_ids=case.relevant_chunk_ids,
+                k=request.k,
+            )
+            reranked_metrics = evaluate_retrieval(
+                retrieved_ids=reranked_ids,
+                relevant_ids=case.relevant_chunk_ids,
+                k=request.k,
+            )
+
+            baseline_rows.append({
+                "question": case.question,
+                "retrieved_chunk_ids": baseline_ids,
+                "metrics": baseline_metrics,
+            })
+            reranked_rows.append({
+                "question": case.question,
+                "retrieved_chunk_ids": reranked_ids,
+                "metrics": reranked_metrics,
+            })
+
+        baseline_average = aggregate_metrics([row["metrics"] for row in baseline_rows])
+        reranked_average = aggregate_metrics([row["metrics"] for row in reranked_rows])
+
+        metric_keys = ["precision_at_{}".format(request.k),
+                       "recall_at_{}".format(request.k), "mrr",
+                       "ndcg_at_{}".format(request.k)]
+        metric_comparison = {}
+        for key in metric_keys:
+            before = baseline_average.get(key, 0)
+            after = reranked_average.get(key, 0)
+            metric_comparison[key] = {
+                "baseline": before,
+                "reranked": after,
+                "delta": round(after - before, 4),
+            }
+
+        return {
+            "test_case_count": len(request.test_cases),
+            "k": request.k,
+            "latency_ms": {
+                "baseline_average": round(sum(baseline_times) / len(baseline_times), 2),
+                "reranked_average": round(sum(reranked_times) / len(reranked_times), 2),
+            },
+            "comparison": metric_comparison,
+            "baseline": {
+                "name": "Hybrid: Gemini Vector + BM25 + RRF",
+                "macro_average": baseline_average,
+                "results": baseline_rows,
+            },
+            "reranked": {
+                "name": "Hybrid + Local Cross-Encoder",
+                "macro_average": reranked_average,
+                "results": reranked_rows,
+            },
+            "note": "Use identical questions and manually verified relevant_chunk_ids for a fair comparison. Latency excludes LLM generation; the first reranker run may include model loading time.",
+        }
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except Exception:
+        logger.exception("RAG comparison failed")
+        raise HTTPException(status_code=500, detail="RAG comparison failed. Check backend logs.")
 
 
 @app.post("/rag/evaluate")
