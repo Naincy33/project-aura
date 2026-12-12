@@ -1,5 +1,5 @@
-import uuid
 from pathlib import Path
+import uuid
 
 import chromadb
 from google import genai
@@ -7,8 +7,7 @@ from google.genai import types
 
 from app.config import GEMINI_API_KEY
 
-# Resolve the database path relative to the backend directory,
-# so starting Uvicorn from another working directory won't create another DB.
+# Keep ChromaDB in backend/data/chroma regardless of the terminal's cwd.
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 CHROMA_DIR = BACKEND_DIR / "data" / "chroma"
 CHROMA_DIR.mkdir(parents=True, exist_ok=True)
@@ -24,7 +23,7 @@ EMBEDDING_MODEL = "gemini-embedding-001"
 
 
 def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 150):
-    """Split text into overlapping chunks."""
+    """Split one PDF page into overlapping text chunks."""
     if overlap >= chunk_size:
         raise ValueError("overlap must be smaller than chunk_size")
 
@@ -53,63 +52,75 @@ async def create_embeddings(texts: list[str], task_type: str):
     return [item.values for item in response.embeddings]
 
 
-async def index_document(text: str, filename: str, document_id: str | None = None):
-    """Index one PDF using a stable per-document ID."""
-    document_id = document_id or str(uuid.uuid4())
-    chunks = chunk_text(text)
+async def index_document(
+    pages: list[str],
+    filename: str,
+    document_id: str,
+):
+    """
+    Index page-aware chunks. Every chunk carries a document ID and
+    the original 1-based PDF page number so retrieval cannot mix PDFs
+    and AURA can cite the page containing each retrieved passage.
+    """
+    page_chunks = []
 
-    if not chunks:
+    for page_number, page_text in enumerate(pages, start=1):
+        for chunk_number, chunk in enumerate(chunk_text(page_text)):
+            page_chunks.append({
+                "text": chunk,
+                "page": page_number,
+                "page_chunk": chunk_number,
+            })
+
+    if not page_chunks:
         raise ValueError("No extractable text found in this PDF.")
 
-    for start in range(0, len(chunks), 32):
-        batch = chunks[start:start + 32]
-        vectors = await create_embeddings(batch, "RETRIEVAL_DOCUMENT")
+    for start in range(0, len(page_chunks), 32):
+        batch = page_chunks[start:start + 32]
+        texts = [item["text"] for item in batch]
+        vectors = await create_embeddings(texts, "RETRIEVAL_DOCUMENT")
 
         ids = [str(uuid.uuid4()) for _ in batch]
         metadatas = [
             {
                 "source": filename,
                 "document_id": document_id,
-                "chunk": start + i,
+                "page": item["page"],
+                "chunk": start + index,
             }
-            for i in range(len(batch))
+            for index, item in enumerate(batch)
         ]
 
         collection.add(
             ids=ids,
-            documents=batch,
+            documents=texts,
             embeddings=vectors,
             metadatas=metadatas,
         )
 
-    return {"document_id": document_id, "chunks": len(chunks)}
+    return len(page_chunks)
 
 
 async def retrieve_context(
     question: str,
-    document_id: str | None = None,
+    document_id: str | None,
     top_k: int = 5,
 ):
     """
-    Retrieve only from the explicitly selected PDF.
-    With no document_id, no uploaded document context is injected.
+    Search ONLY inside the selected PDF.
+    No document_id means general chat and returns no document context.
     """
     if not document_id:
-        return ""
-
-    count = collection.count()
-    if count == 0:
-        return ""
+        return None
 
     query_vectors = await create_embeddings(
         [question],
         "RETRIEVAL_QUERY",
     )
 
-    # Use Chroma's metadata filter to isolate the selected document.
     results = collection.query(
         query_embeddings=query_vectors,
-        n_results=min(top_k, count),
+        n_results=min(top_k, max(collection.count(), 1)),
         where={"document_id": document_id},
         include=["documents", "metadatas", "distances"],
     )
@@ -118,12 +129,20 @@ async def retrieve_context(
     metadatas = (results.get("metadatas") or [[]])[0]
     distances = (results.get("distances") or [[]])[0]
 
+    if not documents:
+        return (
+            "No relevant text passages were found in the currently selected PDF. "
+            "Do not use or refer to any other uploaded PDF. Tell the user that "
+            "the selected PDF did not provide enough searchable information."
+        )
+
     context_parts = []
     for document, metadata, distance in zip(documents, metadatas, distances):
         context_parts.append(
             f"[Source: {metadata.get('source', 'Unknown PDF')}; "
+            f"PDF page: {metadata.get('page', 'unknown')}; "
             f"chunk: {metadata.get('chunk', '?')}; "
-            f"distance: {distance:.4f}]\n{document}"
+            f"retrieval distance: {distance:.4f}]\n{document}"
         )
 
     return "\n\n---\n\n".join(context_parts)
