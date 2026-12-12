@@ -60,7 +60,7 @@ def _build_excerpt(claim_text: str, chunk_text: str, max_sentences: int = 2):
     """Select exact sentence(s) from a cited chunk; never ask the LLM to quote."""
     sentences = [
         part.strip()
-        for part in re.split(r"(?<=[.!?])\\s+", chunk_text)
+        for part in re.split(r"(?<=[.!?])\s+", chunk_text)
         if part.strip()
     ]
     if not sentences:
