@@ -11,6 +11,9 @@ import {
   User,
   X,
   Paperclip,
+  BarChart3,
+  Activity,
+  RefreshCw,
 } from "lucide-react";
 
 import "./App.css";
@@ -39,6 +42,18 @@ function App() {
   const [uploadStatus, setUploadStatus] = useState("");
   const [selectedDocument, setSelectedDocument] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [evaluationInput, setEvaluationInput] = useState(JSON.stringify({
+    k: 5,
+    test_cases: [{
+      question: "What are the major findings?",
+      document_id: "PASTE_DOCUMENT_ID",
+      relevant_chunk_ids: ["PASTE_RELEVANT_CHUNK_ID"]
+    }]
+  }, null, 2));
+  const [evaluationResult, setEvaluationResult] = useState(null);
+  const [evaluationLoading, setEvaluationLoading] = useState(false);
+  const [evaluationError, setEvaluationError] = useState("");
 
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -57,6 +72,7 @@ function App() {
   function newChat() {
     if (loading || uploading) return;
 
+    setDashboardOpen(false);
     setActiveChatId(null);
     setSelectedDocument(null);
     setInput("");
@@ -66,6 +82,7 @@ function App() {
   function selectChat(id) {
     if (loading || uploading) return;
 
+    setDashboardOpen(false);
     const chat = chats.find(item => item.id === id);
     setActiveChatId(id);
     setSelectedDocument(chat?.document || null);
@@ -281,6 +298,29 @@ function App() {
     }
   }
 
+  async function runEvaluation() {
+    setEvaluationLoading(true);
+    setEvaluationError("");
+    setEvaluationResult(null);
+    try {
+      const payload = JSON.parse(evaluationInput);
+      const response = await fetch(`${API}/rag/evaluate/compare`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "RAG evaluation failed.");
+      setEvaluationResult(data);
+    } catch (error) {
+      setEvaluationError(error instanceof SyntaxError
+        ? "Invalid JSON. Please check your test-case format."
+        : error.message);
+    } finally {
+      setEvaluationLoading(false);
+    }
+  }
+
   const sortedChats = [...chats].sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
   );
@@ -297,6 +337,19 @@ function App() {
           <button className="new-chat" onClick={newChat} disabled={loading || uploading}>
             <Plus size={19} />
             New Chat
+          </button>
+
+          <button
+            className={`analytics-nav ${dashboardOpen ? "active" : ""}`}
+            onClick={() => {
+              setDashboardOpen(true);
+              setActiveChatId(null);
+              setSelectedDocument(null);
+              setUploadStatus("");
+            }}
+          >
+            <BarChart3 size={17} />
+            RAG Analytics
           </button>
 
           <div className="sidebar-label">YOUR CHAT HISTORY</div>
@@ -339,12 +392,85 @@ function App() {
           <button className="icon-btn" onClick={() => setSidebarOpen(value => !value)}>
             <Menu size={21} />
           </button>
-          <h3>{activeChat?.title || "AURA Assistant"}</h3>
+          <h3>{dashboardOpen ? "RAG Evaluation Dashboard" : (activeChat?.title || "AURA Assistant")}</h3>
           <button className="icon-btn" onClick={newChat} disabled={loading || uploading} title="New Chat">
             <Plus size={20} />
           </button>
         </header>
 
+        {dashboardOpen ? (
+          <section className="rag-dashboard">
+            <div className="dashboard-heading">
+              <div>
+                <span className="dashboard-eyebrow">AURA LABS / RETRIEVAL QUALITY</span>
+                <h1>RAG Evaluation</h1>
+                <p>Compare hybrid retrieval against hybrid + Cross-Encoder using the same labelled questions.</p>
+              </div>
+              <div className="dashboard-icon"><Activity size={24} /></div>
+            </div>
+            <div className="dashboard-info">
+              <strong>Before you run:</strong> use manually verified relevant chunk IDs from
+              <code> GET /rag/documents/&#123;document_id&#125;/chunks</code>. Both systems use identical test cases and labels.
+            </div>
+            <div className="evaluation-panel">
+              <div className="panel-title">
+                <div><h2>Evaluation test set</h2><p>Paste your document ID and relevant chunk IDs below.</p></div>
+                <span className="method-pill">BASELINE vs RERANKED</span>
+              </div>
+              <textarea className="evaluation-json" value={evaluationInput}
+                onChange={event => setEvaluationInput(event.target.value)} spellCheck="false" />
+              {evaluationError && <div className="evaluation-error">{evaluationError}</div>}
+              <div className="evaluation-actions">
+                <span>Precision@K · Recall@K · MRR · NDCG@K</span>
+                <button onClick={runEvaluation} disabled={evaluationLoading}>
+                  {evaluationLoading ? <><RefreshCw size={16} className="spin" /> Running...</> : <><Activity size={16} /> Run comparison</>}
+                </button>
+              </div>
+            </div>
+            {evaluationResult && (
+              <div className="evaluation-results">
+                <div className="results-heading">
+                  <div><h2>Performance comparison</h2><p>{evaluationResult.test_case_count} labelled questions · K = {evaluationResult.k}</p></div>
+                  <span className="success-pill">Evaluation complete</span>
+                </div>
+                <div className="latency-grid">
+                  <div className="metric-card"><span>Baseline latency</span><strong>{evaluationResult.latency_ms.baseline_average} ms</strong><small>Hybrid retrieval</small></div>
+                  <div className="metric-card"><span>Reranked latency</span><strong>{evaluationResult.latency_ms.reranked_average} ms</strong><small>Includes Cross-Encoder</small></div>
+                </div>
+                <div className="comparison-table-wrap">
+                  <table className="comparison-table">
+                    <thead><tr><th>Metric</th><th>Baseline</th><th>Reranked</th><th>Change</th></tr></thead>
+                    <tbody>
+                      {Object.entries(evaluationResult.comparison).map(([key, value]) => (
+                        <tr key={key}>
+                          <td>{key.replaceAll("_", " ").toUpperCase()}</td>
+                          <td>{Number(value.baseline).toFixed(4)}</td>
+                          <td>{Number(value.reranked).toFixed(4)}</td>
+                          <td className={value.delta > 0 ? "delta-positive" : value.delta < 0 ? "delta-negative" : ""}>{value.delta > 0 ? "+" : ""}{Number(value.delta).toFixed(4)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="system-results-grid">
+                  <div className="system-result">
+                    <h3>Baseline hybrid</h3><p>Gemini Vector + BM25 + RRF</p>
+                    {Object.entries(evaluationResult.baseline.macro_average).filter(([key]) => ["precision_at_" + evaluationResult.k, "recall_at_" + evaluationResult.k, "mrr", "ndcg_at_" + evaluationResult.k].includes(key)).map(([key, value]) => <div className="system-metric" key={key}><span>{key.toUpperCase()}</span><strong>{Number(value).toFixed(4)}</strong></div>)}
+                  </div>
+                  <div className="system-result highlighted">
+                    <h3>Cross-Encoder reranked</h3><p>Hybrid + local Cross-Encoder</p>
+                    {Object.entries(evaluationResult.reranked.macro_average).filter(([key]) => ["precision_at_" + evaluationResult.k, "recall_at_" + evaluationResult.k, "mrr", "ndcg_at_" + evaluationResult.k].includes(key)).map(([key, value]) => <div className="system-metric" key={key}><span>{key.toUpperCase()}</span><strong>{Number(value).toFixed(4)}</strong></div>)}
+                  </div>
+                </div>
+                <div className="query-breakdown">
+                  <h2>Query-wise ranking</h2>
+                  {evaluationResult.reranked.results.map((row, index) => <div className="query-row" key={index}><strong>{index + 1}. {row.question}</strong><span>Baseline MRR: {Number(evaluationResult.baseline.results[index]?.metrics?.mrr || 0).toFixed(4)}</span><span>Reranked MRR: {Number(row.metrics.mrr).toFixed(4)}</span></div>)}
+                </div>
+                <p className="evaluation-note">{evaluationResult.note}</p>
+              </div>
+            )}
+          </section>
+        ) : (
         <section className="chat-area">
           {messages.length === 0 ? (
             <div className="welcome">
@@ -388,8 +514,9 @@ function App() {
             </div>
           )}
         </section>
+        )}
 
-        <footer className="input-area">
+        <footer className="input-area" style={{ display: dashboardOpen ? "none" : undefined }}>
           {selectedDocument && (
             <div className="uploaded-file">
               <Paperclip size={16} />
