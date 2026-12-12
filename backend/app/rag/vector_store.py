@@ -1,12 +1,15 @@
+import asyncio
 from pathlib import Path
 import math
 import re
 import uuid
 from collections import Counter
+from functools import lru_cache
 
 import chromadb
 from google import genai
 from google.genai import types
+from sentence_transformers import CrossEncoder
 
 from app.config import GEMINI_API_KEY
 
@@ -22,12 +25,43 @@ collection = db.get_or_create_collection(
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 EMBEDDING_MODEL = "gemini-embedding-001"
+RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
-# Reciprocal Rank Fusion balances semantic and keyword ranks without
-# requiring the scores from two different retrieval systems to be comparable.
 RRF_K = 60
 BM25_K1 = 1.5
 BM25_B = 0.75
+DEFAULT_CANDIDATE_K = 15
+
+
+@lru_cache(maxsize=1)
+def get_reranker():
+    """Load the local Cross-Encoder once; the model is cached by Hugging Face."""
+    return CrossEncoder(RERANKER_MODEL, device="cpu")
+
+
+def rerank_candidates(question: str, candidates: list[dict]) -> list[dict]:
+    """Score query/chunk pairs with a local Cross-Encoder and sort by relevance."""
+    if not candidates:
+        return []
+
+    pairs = [(question, item["text"]) for item in candidates]
+    scores = get_reranker().predict(
+        pairs,
+        batch_size=16,
+        show_progress_bar=False,
+    )
+
+    reranked = []
+    for item, score in zip(candidates, scores):
+        record = dict(item)
+        record["rerank_score"] = float(score)
+        reranked.append(record)
+
+    return sorted(
+        reranked,
+        key=lambda item: item["rerank_score"],
+        reverse=True,
+    )
 
 
 def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 150):
@@ -98,7 +132,7 @@ async def index_document(pages: list[str], filename: str, document_id: str):
 
 
 def bm25_rank(query: str, documents: list[str]) -> list[tuple[int, float]]:
-    """Small dependency-free BM25 implementation over one selected PDF."""
+    """Dependency-free BM25 ranking over the selected PDF's chunks."""
     query_terms = tokenize(query)
     tokenized_docs = [tokenize(doc) for doc in documents]
     doc_count = len(tokenized_docs)
@@ -151,8 +185,13 @@ async def retrieve_chunks(
     question: str,
     document_id: str,
     top_k: int = 5,
+    candidate_k: int = DEFAULT_CANDIDATE_K,
 ) -> list[dict]:
-    """Hybrid retrieval: Gemini vector search + BM25 + RRF."""
+    """
+    Two-stage retrieval:
+    1. Gemini vector search + BM25 combined with Reciprocal Rank Fusion.
+    2. Local Cross-Encoder reranks the candidate pool before returning top_k.
+    """
     if not document_id:
         return []
 
@@ -167,10 +206,12 @@ async def retrieve_chunks(
     if not all_ids:
         return []
 
+    candidate_count = min(max(candidate_k, top_k), len(all_ids))
     query_vectors = await create_embeddings([question], "RETRIEVAL_QUERY")
+
     semantic = collection.query(
         query_embeddings=query_vectors,
-        n_results=min(max(top_k * 3, top_k), len(all_ids)),
+        n_results=min(candidate_count * 2, len(all_ids)),
         where={"document_id": document_id},
         include=["documents", "metadatas", "distances"],
     )
@@ -180,7 +221,10 @@ async def retrieve_chunks(
     semantic_distance_by_id = dict(zip(semantic_ids, semantic_distances))
 
     bm25_results = bm25_rank(question, all_docs)
-    bm25_ids = [all_ids[index] for index, _ in bm25_results[: max(top_k * 3, top_k)]]
+    bm25_ids = [
+        all_ids[index]
+        for index, _ in bm25_results[:candidate_count * 2]
+    ]
 
     fused = reciprocal_rank_fusion([semantic_ids, bm25_ids])
     id_to_record = {
@@ -193,14 +237,22 @@ async def retrieve_chunks(
         for item_id, text, metadata in zip(all_ids, all_docs, all_meta)
     }
 
-    results = []
-    for item_id, rrf_score in fused[:top_k]:
+    candidates = []
+    for item_id, rrf_score in fused[:candidate_count]:
         record = id_to_record.get(item_id)
         if record:
             record["rrf_score"] = rrf_score
-            results.append(record)
+            candidates.append(record)
 
-    return results
+    # Cross-Encoder is CPU-bound; run it in a worker thread to avoid
+    # blocking FastAPI's event loop while scoring candidate passages.
+    reranked = await asyncio.to_thread(
+        rerank_candidates,
+        question,
+        candidates,
+    )
+
+    return reranked[:top_k]
 
 
 async def retrieve_context(
@@ -227,11 +279,13 @@ async def retrieve_context(
             f"[Source: {metadata.get('source', 'Unknown PDF')}; "
             f"PDF page: {metadata.get('page', 'unknown')}; "
             f"chunk ID: {item['id']}; "
+            f"reranker score: {item['rerank_score']:.5f}; "
             f"hybrid RRF score: {item['rrf_score']:.5f}]\n"
             f"{item['text']}"
         )
 
     return "\n\n---\n\n".join(context_parts)
+
 
 def list_document_chunks(document_id: str):
     stored = collection.get(
