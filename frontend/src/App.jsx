@@ -45,11 +45,18 @@ function App() {
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [evaluationInput, setEvaluationInput] = useState(JSON.stringify({
     k: 5,
-    test_cases: [{
-      question: "What are the major findings?",
-      document_id: "PASTE_DOCUMENT_ID",
-      relevant_chunk_ids: ["PASTE_RELEVANT_CHUNK_ID"]
-    }]
+    test_cases: [
+      {
+        question: "What are the major findings?",
+        document_id: "345736a2-c12d-4696-9ab3-d57123f8955d",
+        relevant_chunk_ids: ["d38178e3-6e85-4a1b-b77e-cd8249f8b54a"]
+      },
+      {
+        question: "What methodology does the document use?",
+        document_id: "345736a2-c12d-4696-9ab3-d57123f8955d",
+        relevant_chunk_ids: ["b1801359-6b28-42bb-aca8-f0a7a9788d44"]
+      }
+    ]
   }, null, 2));
   const [evaluationResult, setEvaluationResult] = useState(null);
   const [evaluationLoading, setEvaluationLoading] = useState(false);
