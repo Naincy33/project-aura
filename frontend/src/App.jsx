@@ -390,6 +390,7 @@ function App() {
             className={`analytics-nav ${dashboardOpen ? "active" : ""}`}
             onClick={() => {
               setDashboardOpen(true);
+              setVerificationOpen(false);
               setActiveChatId(null);
               setSelectedDocument(null);
               setUploadStatus("");
