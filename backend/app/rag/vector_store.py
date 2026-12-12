@@ -186,6 +186,7 @@ async def retrieve_chunks(
     document_id: str,
     top_k: int = 5,
     candidate_k: int = DEFAULT_CANDIDATE_K,
+    use_reranker: bool = True,
 ) -> list[dict]:
     """
     Two-stage retrieval:
@@ -243,6 +244,10 @@ async def retrieve_chunks(
         if record:
             record["rrf_score"] = rrf_score
             candidates.append(record)
+
+    if not use_reranker:
+        # Baseline: preserve the hybrid RRF candidate ordering.
+        return candidates[:top_k]
 
     # Cross-Encoder is CPU-bound; run it in a worker thread to avoid
     # blocking FastAPI's event loop while scoring candidate passages.
