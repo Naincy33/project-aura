@@ -23,7 +23,7 @@ import {
 import "./App.css";
 
 const STORAGE_KEY = "aura_chat_history";
-const API = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+const API = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 function createId() {
   return crypto.randomUUID();
