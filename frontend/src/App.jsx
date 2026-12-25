@@ -20,6 +20,7 @@ import {
   FileText,
 } from "lucide-react";
 
+import ResearchToolkit from "./ResearchToolkit";
 import "./App.css";
 
 const STORAGE_KEY = "aura_chat_history";
@@ -48,6 +49,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [verificationOpen, setVerificationOpen] = useState(false);
+  const [researchStudioOpen, setResearchStudioOpen] = useState(false);
   const [verifyDocumentId, setVerifyDocumentId] = useState("");
   const [verifyQuestion, setVerifyQuestion] = useState("What architecture does the paper use?");
   const [verifyAnswer, setVerifyAnswer] = useState("");
@@ -93,6 +95,7 @@ function App() {
 
     setDashboardOpen(false);
     setVerificationOpen(false);
+    setResearchStudioOpen(false);
     setActiveChatId(null);
     setSelectedDocument(null);
     setInput("");
@@ -104,6 +107,7 @@ function App() {
 
     setDashboardOpen(false);
     setVerificationOpen(false);
+    setResearchStudioOpen(false);
     const chat = chats.find(item => item.id === id);
     setActiveChatId(id);
     setSelectedDocument(chat?.document || null);
@@ -391,6 +395,7 @@ function App() {
             onClick={() => {
               setDashboardOpen(true);
               setVerificationOpen(false);
+              setResearchStudioOpen(false);
               setActiveChatId(null);
               setSelectedDocument(null);
               setUploadStatus("");
@@ -405,6 +410,7 @@ function App() {
             onClick={() => {
               setDashboardOpen(false);
               setVerificationOpen(true);
+              setResearchStudioOpen(false);
               setVerifyDocumentId(selectedDocument?.id || activeChat?.document?.id || verifyDocumentId);
               setVerificationResult(null);
               setVerificationError("");
@@ -413,6 +419,19 @@ function App() {
           >
             <ShieldCheck size={17} />
             Hallucination Check
+          </button>
+
+          <button
+            className={"analytics-nav " + (researchStudioOpen ? "active" : "")}
+            onClick={() => {
+              setDashboardOpen(false);
+              setVerificationOpen(false);
+              setResearchStudioOpen(true);
+              setUploadStatus("");
+            }}
+          >
+            <Sparkles size={17} />
+            Research Studio
           </button>
 
           <div className="sidebar-label">YOUR CHAT HISTORY</div>
@@ -455,7 +474,7 @@ function App() {
           <button className="icon-btn" onClick={() => setSidebarOpen(value => !value)}>
             <Menu size={21} />
           </button>
-          <h3>{dashboardOpen ? "RAG Evaluation Dashboard" : verificationOpen ? "Hallucination Detection" : (activeChat?.title || "AURA Assistant")}</h3>
+          <h3>{dashboardOpen ? "RAG Evaluation Dashboard" : verificationOpen ? "Hallucination Detection" : researchStudioOpen ? "Research Studio" : (activeChat?.title || "AURA Assistant")}</h3>
           <button className="icon-btn" onClick={newChat} disabled={loading || uploading} title="New Chat">
             <Plus size={20} />
           </button>
@@ -612,6 +631,8 @@ function App() {
               </div>
             )}
           </section>
+        ) : researchStudioOpen ? (
+          <ResearchToolkit document={selectedDocument || activeChat?.document || null} onBack={() => setResearchStudioOpen(false)} />
         ) : (
         <section className="chat-area">
           {messages.length === 0 ? (
@@ -658,7 +679,7 @@ function App() {
         </section>
         )}
 
-        <footer className="input-area" style={{ display: dashboardOpen || verificationOpen ? "none" : undefined }}>
+        <footer className="input-area" style={{ display: dashboardOpen || verificationOpen || researchStudioOpen ? "none" : undefined }}>
           {selectedDocument && (
             <div className="uploaded-file">
               <Paperclip size={16} />
