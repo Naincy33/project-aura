@@ -1,6 +1,7 @@
 import asyncio
 from pathlib import Path
 import math
+import os
 import re
 import uuid
 from collections import Counter
@@ -9,7 +10,6 @@ from functools import lru_cache
 import chromadb
 from google import genai
 from google.genai import types
-from sentence_transformers import CrossEncoder
 
 from app.config import GEMINI_API_KEY
 
@@ -35,7 +35,9 @@ DEFAULT_CANDIDATE_K = 15
 
 @lru_cache(maxsize=1)
 def get_reranker():
-    """Load the local Cross-Encoder once; the model is cached by Hugging Face."""
+    """Import and load the local Cross-Encoder only when reranking is enabled."""
+    from sentence_transformers import CrossEncoder
+
     return CrossEncoder(RERANKER_MODEL, device="cpu")
 
 
@@ -245,8 +247,11 @@ async def retrieve_chunks(
             record["rrf_score"] = rrf_score
             candidates.append(record)
 
-    if not use_reranker:
-        # Baseline: preserve the hybrid RRF candidate ordering.
+    reranker_disabled = os.getenv("AURA_DISABLE_RERANKER", "false").lower() in {
+        "1", "true", "yes"
+    }
+    if not use_reranker or reranker_disabled:
+        # Preserve hybrid RRF order when reranking is disabled or unavailable.
         return candidates[:top_k]
 
     # Cross-Encoder is CPU-bound; run it in a worker thread to avoid
