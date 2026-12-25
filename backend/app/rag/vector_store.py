@@ -285,11 +285,13 @@ async def retrieve_context(
     context_parts = []
     for item in chunks:
         metadata = item["metadata"]
+        reranker_score = item.get("rerank_score")
+        reranker_label = f"{reranker_score:.5f}" if reranker_score is not None else "disabled"
         context_parts.append(
             f"[Source: {metadata.get('source', 'Unknown PDF')}; "
             f"PDF page: {metadata.get('page', 'unknown')}; "
             f"chunk ID: {item['id']}; "
-            f"reranker score: {item['rerank_score']:.5f}; "
+            f"reranker score: {reranker_label}; "
             f"hybrid RRF score: {item['rrf_score']:.5f}]\n"
             f"{item['text']}"
         )
